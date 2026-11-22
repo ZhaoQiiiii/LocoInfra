@@ -16,7 +16,7 @@
 ```bash
 infra/bin/q1py -m runtime.selfcheck --package weights/dual_v3b --clips <motion.npz> --switch-clip <motion.npz>
 infra/bin/q1py -m apps.track_web --package weights/dual_v3b
-infra/bin/q1py -m apps.text2motion --package weights/dual_v3b
+infra/bin/q1py -m apps.ardy_live --package weights/dual_v3b
 ```
 
 ## getup_vpd_ft

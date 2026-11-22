@@ -1,8 +1,8 @@
-# 应用：视频学动作、一句话生成动作与手柄遥操作
+# 应用：视频学动作、实时动作生成与手柄遥操作
 
-> 一句话：参考动作不一定来自动捕。这两个应用分别从**一段视频**和**一句文字描述**得到人体动作，再走同一条"重定向 → 可行性检查与优化 → 转训练格式"的流水线，最后交给基础动作模型的 `E_ref` 直接跟踪（不需要重新训练），在网页上回放对照结果。
+> 一句话：参考动作不一定来自动捕。**视频学动作**从一段视频重建人体动作，走"重定向 → 可行性检查与优化 → 转训练格式"的流水线后交给基础动作模型的 `E_ref` 直接跟踪（不需要重新训练）；**实时动作生成**让 GPU 上的 ARDY 按文字描述和键盘速度命令一段一段地生成人体动作，边生成边重定向成 Q1 参考，`E_ref` 在 MuJoCo 里实时跟着做。
 >
-> 代码：`infra/q1infra/video/`（视频 → 人体动作）、`infra/q1infra/text2motion/`（文本 → 人体动作的生成服务）、`apps/track_web/`、`apps/text2motion/`（两个网页）、`apps/ref/`（参考库）。手柄遥操作见 [第 5 节](#5-手柄遥操作)（`apps/teleop/`）。
+> 代码：`infra/q1infra/video/`（视频 → 人体动作）、`apps/track_web/`（视频学动作网页）、`infra/q1infra/ardy/`（ARDY 生成服务）、`infra/q1infra/retarget/stream.py`（流式重定向）、`apps/ardy_live/`（实时动作生成网页）、`apps/ref/`（参考库）。手柄遥操作见 [第 5 节](#5-手柄遥操作)（`apps/teleop/`）。
 
 本文中标 **🛠️ 需要你自己处理** 的步骤，仓库没有、也不能替你完成（第三方模型、许可、权重、硬件），请按说明自行准备。
 
@@ -11,31 +11,33 @@
 ```mermaid
 flowchart LR
   V["视频"] --> G["GVHMR<br/>视频 → SMPL-X"]
-  T["一句话描述"] --> H["HY-Motion 1.0 服务<br/>文本 → SMPL-H（GPU）"]
   F["动作文件<br/>BVH / SMPL-X / qpos / motion.npz"] --> R
   G --> R["重定向 → 检查与优化 → motion.npz"]
-  H --> R
   R --> REF["参考库 apps/ref/"]
   R --> E["基础模型 E_ref 直接跟踪<br/>CPU MuJoCo"]
   E --> W["网页：三栏对照视频 + 误差曲线"]
+  T["描述 + 键盘速度"] --> A["ARDY 服务（GPU）<br/>逐窗生成 SOMA 人体动作<br/>+ 流式重定向成 Q1 qpos"]
+  A --> S["流式参考 50 Hz"]
+  S --> L["E_ref 实时跟踪<br/>CPU MuJoCo"]
+  L --> LW["网页：实时画面"]
 ```
 
 | 应用 | 入口 | 默认端口 | 网页里能上传 / 输入 |
 |---|---|---|---|
 | 动作跟踪 | `infra/bin/q1py -m apps.track_web` | 8765 | 10 s 以内的视频、LAFAN1 BVH、SMPL-X / AMASS npz、Q1 qpos npz、`motion.npz` |
-| 文本生成动作 | `infra/bin/q1py -m apps.text2motion` | 8766 | 一句描述、时长（1–10 s，空为 5 s）、随机种子、是否改写成英文 |
+| 实时动作生成 | `infra/bin/q1py -m apps.ardy_live` | 8767 | 英文动作描述（可随时改）、键盘速度命令（WASD 移动、QE 转向） |
 
-两个网页共用同一套代码：只用 Python 标准库的 HTTP 服务，单页前端 `apps/track_web/index.html`；一次跑一个任务，其余排队；每个任务是一个子进程，崩溃不影响网页；失败后可以"重试"，已完成的中间结果（GVHMR、生成的人体动作、重定向）会复用。
+动作跟踪网页只用 Python 标准库的 HTTP 服务，单页前端 `apps/track_web/index.html`；一次跑一个任务，其余排队；每个任务是一个子进程，崩溃不影响网页；失败后可以"重试"，已完成的中间结果（GVHMR、重定向）会复用。实时动作生成没有任务队列：控制循环在主线程以 50 Hz 实时跑，网页只是看画面和改命令。
 
 ## 2. 共同前提
 
-**🛠️ 需要你自己处理：基础模型权重包。** 仓库不发布训练好的权重。请按 [训练与评测](training.md) 训练，再用 `export_base_package.py` 导出（见 [导出与部署](deployment.md#11-基础动作模型)），启动网页时用 `--package` 指定。
+**基础模型权重包**：可以直接用仓库发布的 `weights/dual_v3b`（仅限非商业用途，见 [`weights/`](../weights/README.md)），也可以按 [训练与评测](training.md) 自己训练，再用 `export_base_package.py` 导出（见 [导出与部署](deployment.md#11-基础动作模型)）。启动网页时用 `--package` 指定。
 
-其余环境与数据处理相同：`bash infra/setup.sh`。网页的流水线子进程会自动把 `infra/SuperMimic-Q1/src` 加进 `PYTHONPATH`（只用到其中的 `motion.npz` 转换函数，不需要 GPU 和 mjlab）。
+其余环境与数据处理相同：`bash infra/setup.sh`。动作跟踪网页的流水线子进程会自动把 `infra/SuperMimic-Q1/src` 加进 `PYTHONPATH`（只用到其中的 `motion.npz` 转换函数，不需要 GPU 和 mjlab）。
 
-**参考库 `apps/ref/`**：网页生成的参考自动存成 `apps/ref/<来源>/<任务 id>.npz`（来源为 `track_web` / `text2motion` / `skills`），旁边的同名 `.json` 记录输入、可行性和 `E_ref` 跟踪结果。`infra/bin/q1py -m apps.ref` 列出全部参考。参考可以直接交给运行时播放（[导出与部署](deployment.md#3-运行时-runtime)）。数据不入库。
+**参考库 `apps/ref/`**：网页生成的参考自动存成 `apps/ref/<来源>/<任务 id>.npz`（来源为 `track_web` / `skills`），旁边的同名 `.json` 记录输入、可行性和 `E_ref` 跟踪结果。`infra/bin/q1py -m apps.ref` 列出全部参考。参考可以直接交给运行时播放（[导出与部署](deployment.md#3-运行时-runtime)）。数据不入库。
 
-任务目录在 `infra/jobs/web_<时间>_<名字>/`（视频 / 动作文件）和 `infra/jobs/t2m_<时间>_<描述>/`（文本），可用 `--jobs-dir` 改。
+任务目录在 `infra/jobs/web_<时间>_<名字>/`，可用 `--jobs-dir` 改。实时动作生成的参考是流式的，不存进参考库。
 
 ## 3. 视频学动作
 
@@ -85,52 +87,69 @@ bin/q1py -m q1infra.video clip.mp4 --job my_video --host <ssh 主机> \
 
 拍摄建议：全身始终入镜、单人、光线充足；固定机位时勾选"固定机位"；知道焦距时填等效全画幅焦距（如手机主摄 24 mm）。
 
-## 4. 一句话生成动作
+## 4. 实时动作生成
 
 ### 4.1 流程
 
-1. **生成**：网页把描述发给 GPU 上常驻的 HY-Motion 1.0 服务。HY-Motion 是腾讯混元的文生 3D 人体动作模型（流匹配 DiT，约 10 亿参数，文本编码器 Qwen3-8B + CLIP），输出 SMPL-H 骨架的 22 个身体关节旋转与根平移，30 fps、Y 轴朝上、已经贴地；
-2. **改写**：模型只认英文。描述含中文（或勾选"改写"）时，服务复用已加载的 Qwen3-8B 文本编码器（它本身就是完整的语言模型），按官方改写模板改写成英文，不额外加载官方 61 GB 的改写模型；
-3. **时长**：由用户填（1–10 s，空为 5 s）。基础版 Qwen3-8B 估不准时长（"三个深蹲"也答 2 s），所以没有采用模型估计；
-4. **坐标转换**：与视频相同，绕骨盆静止位置转成 Z 轴朝上，存成 AMASS SMPL+H 格式（体型统一用 SMPL-X 标准体型，需要 `infra/data/body_models/smplx/SMPLX_NEUTRAL.*`，见 [数据处理](data.md#1-支持的输入)）；网页另画一段人体骨架视频做对照；
-5. 之后与动捕输入完全相同：重定向 → 检查与优化 → `motion.npz` → `E_ref` 跟踪。
+1. **生成**（GPU）：[ARDY](https://github.com/nv-tlabs/ardy) 是 NVIDIA 的自回归扩散人体动作模型，按文字描述（和可选的运动学约束）一窗一窗往下生成。默认用 `ARDY-SOMA-RP-30FPS-Horizon60`：SOMA 30 关节骨架、30 fps，每窗以已生成序列末尾 4 帧为历史，生成接下来 60 帧（2 s）；文本编码器是叠在 Llama-3-8B-Instruct 上的 LLM2Vec。
+2. **按播放进度续写**：服务端为每个会话保存已生成的序列。客户端每次 `/step` 带上正在播放的帧号 `played` 和提前量 `lead`，服务端保留 `[0, played + lead]`，接着生成下一窗，覆盖掉其后还没播放的部分。新的描述 / 速度命令从 `played + lead + 1` 帧起生效，所以提前量也就是命令的响应延迟。
+3. **速度命令**：键盘给的 `[vx, vy, wz]`（Q1 尺度、机器人航向系）先除以根缩放（约 0.41）换回人体尺度，在 1 s 内从当前速度线性过渡到目标，每 10 帧放一个带朝向的地面路径点作为 ARDY 的约束，并多看 1 s 作为未来约束；描述只决定步态风格。
+4. **流式重定向**（服务端 CPU，`infra/q1infra/retarget/stream.py`）：与离线重定向同一套缩放、IK 和"着地脚放平"，区别是按段推入、可从任意已推入的帧起覆盖（IK 热启动退回覆盖点前一帧的解）、贴地平移只在第一段上定一次。SOMA → Q1 的 IK 配置由 `soma_config.py` 生成：SOMA 静止姿态是标准 T 字，关节改成 SMPL-X 的名字后复用 SMPL-X 的配置生成方法。返回 Q1 qpos 和人体关节位置。
+5. **流式参考**（本机，`apps/ardy_live/stream_ref.py`）：把源帧率的 qpos 增量地插值到 50 Hz，算出与离线 `motion.npz` 相同的 `E_ref` 参考特征；某段被覆盖后，受影响的 50 Hz 帧全部重算。
+6. **实时跟踪**（本机 CPU）：控制循环 50 Hz。剩余参考不够（≤ 提前量 + 15 帧）或命令变了，就在后台线程发一次 `/step`；提前量按实测往返延迟自动取：\(\text{lead} \ge (\text{延迟} + 0.25\,\text{s}) \times \text{帧率} + \text{E\_ref 要看的未来帧}\)。摔倒判定与训练终止相同，摔倒 2 s 后自动重开会话。
 
-**随机性**：同一句描述换随机种子会得到不同的动作。种子记在任务里，重试可复现；效果不好时先换种子，不行再把描述写得更具体或拆成几个动作。
+与视频学动作不同，实时生成**不做可行性检查和轨迹优化**（参考是边生成边播的），也不存进参考库。网页默认是"一次性动作"：一条描述（站立以外）执行 4 s 后自动换回 `A person stands still.`，站立且没有速度命令时锁住地面位置和朝向，免得原地漂移；按住速度键期间不计时。画面三栏：ARDY 生成的人体 | Q1 参考（运动学）| `E_ref` 物理仿真。
 
-### 4.2 部署 HY-Motion 服务
+### 4.2 部署 ARDY 服务
 
-**🛠️ 需要你自己处理：HY-Motion 的许可、GPU 和权重。**
+**🛠️ 需要你自己处理：ARDY 的许可、GPU 和权重。**
 
-- **许可**：HY-Motion 1.0 以[腾讯混元社区许可](https://github.com/Tencent-Hunyuan/HY-Motion-1.0)发布，**不适用于欧盟、英国、韩国**。如果用它生成的动作去训练模型，训练出的模型可能属于该许可中的"模型衍生品"，需遵守同一协议。请在使用前自行阅读并确认；
-- **硬件**：NVIDIA GPU，约 26 GB 显存（Lite 版约 24 GB），权重约 22 GB 磁盘；
-- **网络**：需要能访问 ModelScope 或 Hugging Face 下载权重。
+- **许可**：ARDY 代码为 Apache-2.0，模型权重为 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-agreement/)；文本编码器的基座 [Meta-Llama-3-8B-Instruct](https://huggingface.co/meta-llama/Meta-Llama-3-8B-Instruct) 受 Meta Llama 3 社区许可约束，Hugging Face 上要先申请访问。请在使用前自行阅读并遵守；
+- **硬件**：NVIDIA GPU（我们在 RTX 4090 24 GB 上测试），权重约 20 GB 磁盘；服务端的流式重定向跑在 CPU 上，CPU 越快命令响应越快；
+- **网络**：GPU 机器要能访问 Hugging Face（或 ModelScope）下载权重。
 
 ```bash
 # GPU 机器上
-git clone https://github.com/Tencent-Hunyuan/HY-Motion-1.0 && cd HY-Motion-1.0 && git lfs pull
-HY_ROOT=$PWD bash <LocoInfra>/infra/q1infra/text2motion/setup_gpu.sh     # 建 .venv、下载权重到 ckpts/
-# 磁盘不够时：HY_CKPT=/大盘/hymotion_ckpts；改从 Hugging Face 下载：HF_SOURCE=1
+git clone https://github.com/nv-tlabs/ardy.git
+git clone https://github.com/brucecai-2001/LocoInfra.git
+bash LocoInfra/infra/setup.sh                                          # 服务端只用到其中的 infra/.deps/GMR
+huggingface-cli login                                                  # Llama 3 基座需要已获批的账号
+ARDY_ROOT=$PWD/ardy bash LocoInfra/infra/q1infra/ardy/setup_gpu.sh     # 建 $ARDY_ROOT/.venv、下载权重到 $ARDY_ROOT/ckpts/
+# 磁盘不够时：ARDY_CKPT=/大盘/ardy_ckpts；改从 ModelScope 下载：MS_SOURCE=1
 
-# 启动服务（工作目录必须是 HY-Motion 仓库根目录）
-cd $HY_ROOT && .venv/bin/python <LocoInfra>/infra/q1infra/text2motion/hymotion_server.py [--port 8770] [--lite]
+# 启动服务（默认只听 127.0.0.1:8771）
+ARDY_ROOT=$PWD/ardy bash LocoInfra/infra/q1infra/ardy/run_server.sh [--port 8771] [--compile]
+# 或放到后台、脱离 ssh 会话，并等到 /health 就绪：
+ARDY_ROOT=$PWD/ardy bash LocoInfra/infra/q1infra/ardy/restart_server.sh
 ```
 
-服务启动时加载一次模型（首次约 2 分钟），之后每条请求只做采样（几秒）；一次只算一条，排队由网页负责。接口：`GET /health` 返回模型、显存、是否忙；`POST /generate` 收 JSON（`text`、`duration`、`seed`、`cfg_scale`、`rewrite`、`max_duration`），返回 npz。
+服务启动时加载一次模型和文本编码器（`--compile` 时首次加载还要多花几分钟编译），之后每次 `/step` 只做一窗生成和重定向。Llama 基座还没下完时，可以先用 `infra/q1infra/ardy/smoke_notext.py` 做不带文本的冒烟测试（逐窗生成、速度约束、流式重定向和耗时）。接口：
 
-**🛠️ 需要你自己处理：显存调度。** 服务常驻约 21–26 GB 显存。和训练在同一台机器上时要算进显存预算，或者训练前先停掉服务。
+| 接口 | 说明 |
+|---|---|
+| `GET /health` | 模型、GPU、帧率、窗口长度、扩散步数、显存、会话数 |
+| `POST /session` | 新会话（`{"seed": ...}` 可选），返回 `id`、`fps` |
+| `POST /step` | JSON：`id`、`played`、`lead`、`text`、`vel`（可选）、`cfg`（文本 / 约束引导权重，默认 `[2, 2]`）；还可带关键帧约束 `keys` 和重定向侧的掌心锚定 `anchors`（操作物体时用，格式见 `ardy_server.py` 文件头）。返回 npz：`start`、`qpos`（N × 29）、`human`（N × 30 × 3）、`fps`、`gen_ms`、`retarget_ms`、`err_cm` |
+
+**🛠️ 需要你自己处理：显存调度。** 服务常驻 Llama-3-8B 文本编码器和 ARDY 模型，与训练在同一台机器上时要算进显存预算，或者训练前先停掉服务。
 
 ### 4.3 使用
 
 ```bash
-# 网页和服务在同一台机器
-infra/bin/q1py -m apps.text2motion --package <权重包目录> [--host 0.0.0.0]
 # 服务在另一台 GPU 机器：先把端口转发到本机
-ssh -N -L 8770:127.0.0.1:8770 <GPU 机器> &
-infra/bin/q1py -m apps.text2motion --package <权重包目录> --t2m-url http://127.0.0.1:8770
-# 浏览器打开 http://localhost:8766
+ssh -N -L 8771:127.0.0.1:8771 <GPU 主机> &
+infra/bin/q1py -m apps.ardy_live --package weights/dual_v3b [--host 0.0.0.0]
+# 浏览器打开 http://localhost:8767；服务地址不是 http://127.0.0.1:8771 时用 --url 或 $ARDY_URL
+
+# 无界面脚本（测试 / 录像）："描述 [| vx vy wz] @ 秒"，用分号隔开，每段打印请求、迟到、摔倒和关节误差
+infra/bin/q1py -m apps.ardy_live --script 'A person walks forward. @ 6; A person walks forward. | 0.4 0 0.6 @ 5' --video out.mp4
 ```
 
-**输入约束**：描述最好是英文、60 个词以内，只描述单人的身体动作；不支持物体和场景交互、情绪与外观、多人、无限循环的动作。Q1 自身的限制照旧（体型小、没有手腕、踝力矩小、腰不能前后弯），生成的高难度动作以可行性检查和跟踪结果为准。
+网页上：输入框里写描述（英文，"A person …" 开头最好）或点预设；按住 W / S 前后、A / D 侧移、Q / E 转向，滑条调速度大小；"松开后原地站住"打开时松键给零速度，关掉则撤掉约束只按描述生成；"一次性动作"可关掉（或启动时加 `--keep`），这样会一直按最后一条描述做下去。其他选项：`--oneshot-s`（一次性动作时长）、`--seed`、`--cfg 文本 约束`。
+
+**延迟**：新描述大约在提前量（网页上实时显示，通常约 1 s）之后开始生效，从上一个动作过渡还要 1–2 s。实测（RTX 4090）每窗生成约 110 ms，服务端 CPU 上每窗 60 帧的逐帧 IK 要 0.25–0.4 s，是往返里最大的一项；同样的 IK 在 Apple M 系列上约 1.6 ms / 帧。
+
+**输入约束**：只描述单人的身体动作；不支持物体和场景交互、多人。Q1 自身的限制照旧（体型小、没有手腕、踝力矩小、腰不能前后弯），生成的动作没有经过可行性检查，跟不住时机器人会摔倒并自动重开。
 
 ## 5. 手柄遥操作
 
@@ -193,19 +212,20 @@ python3 apps/teleop/autostart/install.py                                  # 可�
 
 ## 6. 两种来源的对比
 
-| | 视频学动作 | 一句话生成动作 |
+| | 视频学动作 | 实时动作生成 |
 |---|---|---|
-| 参考来源 | 真人示范，动作一定是人能做的 | 模型生成，可能有滑脚、穿地、不合物理的过渡 |
-| 质量把关 | 全身可见率、时长；可行性检查 | 时长 1–10 s；可行性检查 |
-| 不满意时 | 换视频、改截取区间、勾选固定机位 / 填焦距 | 换种子、改描述 |
-| 可复现 | 视频文件 + 截取区间 | 描述 + 种子 + CFG + 模型版本 |
+| 参考来源 | 真人示范，动作一定是人能做的 | 模型生成，可能有滑脚、不合物理的过渡 |
+| 时长 | 10 s 以内的一段 | 不限，边生成边播 |
+| 质量把关 | 全身可见率、时长；可行性检查与轨迹优化 | 无（流式），只有跟踪时的摔倒判定 |
+| 交互 | 上传后等结果（离线） | 随时改描述、键盘给速度，约 1 s 生效 |
 | 需要 GPU | 推荐（macOS MPS 也能跑，10 s 视频约 2 分钟） | 必须（服务端） |
 
-实测结果见 [实验结果](results.md#24-直接跟踪新动作不微调)：网球发球视频直接跟踪关节误差 0.083 rad；10 段文本生成动作全部不摔，关节误差 0.045–0.095 rad。单条文本任务 15–20 s（生成 4–7 s，重定向 ≤ 1 s，优化 1–8 s，跟踪 4–5 s）。
+实测结果见 [实验结果](results.md#24-直接跟踪新动作不微调)：网球发球视频直接跟踪关节误差 0.083 rad。
 
 ## 7. 已知局限
 
 - 只做"直接跟踪"，还没有"跟不好时只微调 `E_ref`"的闭环；
-- 网页只有视频回放，没有浏览器里的 3D 交互查看；
-- 生成动作偶尔不听描述（漏掉其中一个动作）或有不合物理的过渡，不能把生成结果当作真机安全的依据；
-- 动作首尾没有自动补站姿，机器人从参考首帧姿态直接开始。
+- 动作跟踪网页只有视频回放，没有浏览器里的 3D 交互查看；
+- 生成动作偶尔不听描述或有不合物理的过渡，不能把生成结果当作真机安全的依据；实时生成目前只在仿真里跑，还没有接真机后端；
+- 实时生成的命令响应约 1 s，主要耗在服务端 CPU 上的逐帧 IK；本地的流式参考只增不减（每小时约 100 MB），长时间运行需要重开会话；
+- 视频学动作的参考首尾没有自动补站姿，机器人从参考首帧姿态直接开始。

@@ -294,7 +294,7 @@ def save_ref(job: Job, motion: Path, source: str) -> Path:
 
     res = job.data["result"]
     meta = {"job": str(job.root), "input": job.data["input"], "options": job.opts}
-    meta |= {k: res[k] for k in ("generate", "retarget", "feasibility") if k in res}
+    meta |= {k: res[k] for k in ("retarget", "feasibility") if k in res}
     ref = save(motion, source, job.data["id"], meta)
     res["ref"] = str(ref.relative_to(PROJECT))
     print(f"[ref] {res['ref']}", flush=True)

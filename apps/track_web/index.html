@@ -31,10 +31,6 @@
   .row label { color: var(--dim); font-size: 13px; min-width: 52px; }
   input[type=number], textarea { width: 100%; background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 6px 8px; font: inherit; }
   textarea { resize: vertical; min-height: 92px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .chips button { font-size: 12px; padding: 3px 8px; color: var(--dim); }
-  .gen { background: var(--panel2); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; font-size: 13px; }
-  .gen .k { color: var(--dim); }
   .chk { display: flex; gap: 8px; align-items: center; margin-top: 8px; color: var(--dim); font-size: 13px; cursor: pointer; }
   button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; white-space: nowrap; }
   button:hover { border-color: var(--acc); }
@@ -90,7 +86,7 @@
   .title h2 { margin: 0; color: var(--text); font-size: 16px; }
   /* ?public=1：面向大众的演示模式，只留上传、进度和结果 */
   .public #env, .public .hint, .public #videoOpts, .public #optRow, .public #pelvisRow, .public #jobsCard, .public #retry, .public #logbox,
-  .public .grid2, .public .dl, .public canvas, .public .adv, .public #again, .public #examples, .public .metric:not(:first-child), .public .step .m span { display: none !important; }
+  .public .grid2, .public .dl, .public canvas, .public .metric:not(:first-child), .public .step .m span { display: none !important; }
   .public .metrics { grid-template-columns: 1fr; }
   .public .metric .v { font-size: 26px; }
   .public .step .m { min-height: 1.5em; }
@@ -103,19 +99,6 @@
 </header>
 <main>
   <div>
-    <div class="card" id="textCard" style="display:none">
-      <h2>描述一个动作（<span class="maxs">10</span> 秒以内）</h2>
-      <textarea id="text" placeholder="例：A person waves the right hand, then bows.&#10;也可以写中文，会先改写成英文"></textarea>
-      <div class="chips" id="examples"></div>
-      <div class="row"><label>时长 s</label><input type="number" id="dur" step="0.5" min="1" placeholder="默认 5（按动作多少调整）"></div>
-      <div class="row adv"><label>种子</label><input type="number" id="seed" step="1" min="0" placeholder="留空随机"></div>
-      <div class="row adv"><label>CFG</label><input type="number" id="cfg" step="0.5" min="1" placeholder="5.0（越大越贴合文字）"></div>
-      <label class="chk adv"><input type="checkbox" id="rewrite"> 英文描述也先改写（中文总会改写）</label>
-      <label class="chk adv"><input type="checkbox" id="opt2" checked> 轨迹优化（修悬空、滑脚、穿模）</label>
-      <button class="primary" id="gen" disabled>生成并跟踪</button>
-      <div class="msg" id="tmsg"></div>
-      <div class="hint">流程：HY-Motion 1.0（GPU）生成人体动作 → 重定向到 Q1 → 可行性检查与轨迹优化 → 基础模型 E_ref 直接跟踪（未微调）。单人、不含物体和场景的描述效果最好。</div>
-    </div>
     <div class="card" id="upCard">
       <h2><span id="upTitle">上传动作</span>（<span class="maxs">10</span> 秒以内）</h2>
       <div class="drop" id="drop">
@@ -157,15 +140,10 @@ const $ = (id) => document.getElementById(id);
 const PUBLIC = new URLSearchParams(location.search).has("public");
 if (PUBLIC) document.body.classList.add("public");
 const STEP_NAMES = PUBLIC
-  ? { prepare: "读取视频", extract: "识别人体动作", generate: "根据文字生成动作", retarget: "换成机器人身材", optimize: "检查能否做到", convert: "准备动作", track: "机器人模仿" }
-  : { prepare: "截取", extract: "提取人体", generate: "HY-Motion 生成", retarget: "重定向到 Q1", optimize: "检查与优化", convert: "生成参考", track: "基础模型跟踪" };
+  ? { prepare: "读取视频", extract: "识别人体动作", retarget: "换成机器人身材", optimize: "检查能否做到", convert: "准备动作", track: "机器人模仿" }
+  : { prepare: "截取", extract: "提取人体", retarget: "重定向到 Q1", optimize: "检查与优化", convert: "生成参考", track: "基础模型跟踪" };
 const STATE_PUBLIC = { pending: "等待", running: "进行中…", done: "完成", skipped: "—", failed: "失败" };
 const PANELS_PUBLIC = { 3: ["示范视频", "转换成机器人动作", "机器人模仿（物理仿真）"], 2: ["转换成机器人动作", "机器人模仿（物理仿真）"] };
-const EXAMPLES = [
-  "A person waves the right hand, then bows.", "A person does three squats.", "A person walks forward slowly, then turns around.",
-  "A person raises both arms overhead and stretches.", "一个人原地踏步，同时双手前后摆动", "一个人打了一套简单的太极拳起势",
-];
-let TEXT = false;
 const FEAS_NAMES = { joint_limit: "关节限位", penetration: "穿模", foot_slip: "滑脚", foot_tilt: "支撑脚放平", smoothness: "平滑", torque: "力矩", balance: "平衡" };
 const VIDEO_EXT = ["mp4", "mov", "m4v", "avi", "mkv", "webm"];
 let ENV = null, MAXS = 10, file = null, fileDur = null, selected = null, timer = null, jobCache = null, curve = null, rafId = null;
@@ -177,54 +155,14 @@ const isVideo = (name) => VIDEO_EXT.includes(name.split(".").pop().toLowerCase()
 async function loadEnv() {
   ENV = await (await fetch("/api/env")).json();
   MAXS = ENV.max_seconds; document.querySelectorAll(".maxs").forEach((e) => e.textContent = MAXS);
-  TEXT = ENV.app === "text2motion";
-  const d = ENV.device, ex = ENV.extract, t = ENV.t2m;
+  const d = ENV.device, ex = ENV.extract;
   const accel = d.cuda ? `CUDA · ${d.gpu}` : d.mps ? "Apple MPS" : "无（CPU）";
   const exText = ex.backend === "local" ? `GVHMR · ${ex.device.toUpperCase()}` : "未配置（只收动作文件）";
-  const t2mText = t && (t.ok ? `${t.model} · ${t.gpu}${t.busy ? "（忙）" : ""}` : `连不上 ${t.url}`);
   $("env").innerHTML = [
-    `设备 <b>${esc(d.os)} ${esc(d.machine)}</b>`, TEXT ? `动作生成 <b>${esc(t2mText)}</b>` : `加速 <b>${esc(accel)}</b>`,
-    ...(TEXT ? [] : [`视频提取 <b>${esc(exText)}</b>`]), `跟踪 <b>MuJoCo CPU + ONNX</b>`, `权重包 <b>${esc(ENV.package_name)}</b>`,
+    `设备 <b>${esc(d.os)} ${esc(d.machine)}</b>`, `加速 <b>${esc(accel)}</b>`,
+    `视频提取 <b>${esc(exText)}</b>`, `跟踪 <b>MuJoCo CPU + ONNX</b>`, `权重包 <b>${esc(ENV.package_name)}</b>`,
   ].map((s) => `<span class="badge">${s}</span>`).join("");
-  if (TEXT) {
-    $("textCard").style.display = ""; $("upCard").style.display = "none";
-    const title = PUBLIC ? "Q1 机器人 · 听描述做动作" : "Q1 文本生成动作";
-    $("h1").textContent = document.title = title;
-    if (PUBLIC) {
-      $("gen").textContent = "让机器人做出来";
-      if (!selected) $("detail").innerHTML = `<div class="empty">写好后，在这里看机器人做动作</div>`;
-    }
-    if (!t.ok) { $("tmsg").className = "msg bad"; $("tmsg").textContent = `HY-Motion 服务连不上（${t.url}：${t.error}）`; }
-    $("examples").innerHTML = EXAMPLES.map((s, i) => `<button data-i="${i}">${esc(s)}</button>`).join("");
-    $("examples").querySelectorAll("button").forEach((b) => b.onclick = () => { $("text").value = EXAMPLES[b.dataset.i]; validateText(); });
-    validateText();
-  }
 }
-
-// ---------------------------------------------------------------- 文本生成
-function validateText() {
-  const m = $("tmsg"), d = parseFloat($("dur").value);
-  if (m.textContent.startsWith("HY-Motion 服务连不上")) { $("gen").disabled = true; return; }
-  m.className = "msg"; m.textContent = "";
-  let ok = $("text").value.trim().length > 0;
-  if (!isNaN(d) && (d < 1 || d > MAXS)) { m.className = "msg bad"; m.textContent = `时长需在 1–${MAXS} s 之间`; ok = false; }
-  $("gen").disabled = !ok;
-}
-
-async function submitText(opts) {
-  $("gen").disabled = true;
-  const r = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts) });
-  const j = await r.json();
-  validateText();
-  if (!r.ok) { $("tmsg").className = "msg bad"; $("tmsg").textContent = j.error || "提交失败"; return; }
-  $("tmsg").className = "msg"; $("tmsg").textContent = "已提交";
-  select(j.id); refreshJobs();
-}
-
-const textOpts = () => ({
-  text: $("text").value, duration: $("dur").value, seed: $("seed").value, cfg_scale: $("cfg").value,
-  rewrite: $("rewrite").checked, optimize: $("opt2").checked,
-});
 
 // ---------------------------------------------------------------- 上传
 function pick(f) {
@@ -336,32 +274,21 @@ function render(j, prevState) {
   const det = $("detail");
   const header = `<div class="title"><h2>${esc(j.input.original_name)}</h2>${stateBadge({ state: j.state, track: j.result?.track })}
     ${j.state === "queued" && j.queue_pos ? `<span class="hint" style="margin:0">队列第 ${j.queue_pos} 位</span>` : ""}
-    ${j.state === "failed" || j.state === "done" ? `<button id="retry" style="margin-left:auto" title="复用已有的人体动作（提取或生成）与重定向结果，重跑其余步骤">重试</button>` : ""}
-    ${j.options.text && (j.state === "failed" || j.state === "done") ? `<button id="again" title="同样的描述和设置，换一个随机种子">换个种子再生成</button>` : ""}</div>`;
+    ${j.state === "failed" || j.state === "done" ? `<button id="retry" style="margin-left:auto" title="复用已有的人体动作与重定向结果，重跑其余步骤">重试</button>` : ""}</div>`;
   const steps = `<div class="steps" id="steps">${j.steps.map(stepHtml).join("")}</div>`;
   const err = j.error ? `<div class="err">${esc(j.error)}</div>` : "";
   // 结果区只在完成时整块重建，避免轮询打断视频播放
   if (j.state === "done" && prevState === "done" && $("result")) { $("steps").outerHTML = steps; return; }
-  det.innerHTML = header + genHtml(j) + steps + err + (j.state === "done" ? resultHtml(j) : "") + logHtml(j);
+  det.innerHTML = header + steps + err + (j.state === "done" ? resultHtml(j) : "") + logHtml(j);
   if ($("retry")) $("retry").onclick = async () => {
     const r = await fetch(`/api/jobs/${j.id}/retry`, { method: "POST" });
     if (!r.ok) { alert((await r.json()).error); return; }
     jobCache = null; poll(); refreshJobs();
   };
-  if ($("again")) $("again").onclick = () => submitText({ ...j.options, seed: "" });
   if (j.state === "done") setupResult(j);
   const lg = $("logbox");
   if (lg && (j.state !== "done" || lg.open)) loadLog(j.id);
   if (lg) lg.ontoggle = () => lg.open && loadLog(j.id);
-}
-
-function genHtml(j) {
-  const o = j.options, g = j.result?.generate;
-  if (!o.text || PUBLIC) return "";
-  const used = g && g.rewritten ? `<div><span class="k">改写为</span> ${esc(g.text)}</div>` : "";
-  const facts = g ? `${g.duration_s.toFixed(1)} s · seed ${g.seed} · CFG ${g.cfg_scale} · ${esc(g.model)} · GPU ${g.gen_s.toFixed(1)} s`
-    : `时长 ${o.duration} s · seed ${o.seed} · CFG ${o.cfg_scale}`;
-  return `<div class="gen">${used}<div class="k" style="margin-top:2px">${facts}</div></div>`;
 }
 
 function logHtml(j) {
@@ -397,7 +324,7 @@ function resultHtml(j) {
   </div>`;
   return `<div id="result" style="margin-top:16px">
     <video class="result" id="rv" src="${f["tracking.mp4"]}" controls playsinline loop></video>
-    <div class="labels">${(PUBLIC ? (TEXT ? ["根据文字生成的人体动作", ...PANELS_PUBLIC[2]] : PANELS_PUBLIC[t.panels.length]) : t.panels).map((p) => `<span>${p}</span>`).join("")}</div>
+    <div class="labels">${(PUBLIC ? PANELS_PUBLIC[t.panels.length] : t.panels).map((p) => `<span>${p}</span>`).join("")}</div>
     <div class="metrics">
       ${metric("结果", fell ? `摔倒 @ ${t.fell_at_s.toFixed(2)} s` : "全程未摔倒", fell ? "bad" : "ok")}
       ${metric("关节误差均值" + (fell ? "（摔倒前）" : ""), t.joint_err_mean.toFixed(3) + " rad")}
@@ -409,7 +336,6 @@ function resultHtml(j) {
     <div class="dl" style="margin-top:16px">
       <a href="${f["tracking.mp4"]}" download>下载跟踪视频</a>
       ${f["artifact/motion.npz"] ? `<a href="${f["artifact/motion.npz"]}" download>下载参考 motion.npz</a>` : ""}
-      ${f["generate/human_smplh.npz"] ? `<a href="${f["generate/human_smplh.npz"]}" download>下载人体动作（AMASS SMPL+H）</a>` : ""}
       <a href="${f["metrics.json"]}" download>下载 metrics.json</a>
     </div>
     ${j.result.ref ? `<div class="hint">已存入参考库：${j.result.ref}</div>` : ""}
@@ -474,8 +400,6 @@ $("start").oninput = $("end").oninput = validate;
 $("setStart").onclick = () => { $("start").value = $("preview").currentTime.toFixed(1); validate(); };
 $("setEnd").onclick = () => { $("end").value = $("preview").currentTime.toFixed(1); validate(); };
 $("go").onclick = upload;
-$("text").oninput = $("dur").oninput = validateText;
-$("gen").onclick = () => submitText(textOpts());
 if (PUBLIC) {
   $("h1").textContent = "Q1 机器人 · 看视频学动作"; $("upTitle").textContent = "上传一段视频"; $("go").textContent = "上传，让机器人学";
   document.title = "Q1 机器人 · 看视频学动作";

@@ -2,7 +2,6 @@
 
     apps/ref/skills/        技能参考，随仓库发布：getup_facedown（俯卧起身）、liedown_facedown（站立趴下）
     apps/ref/track_web/     动作跟踪网页生成（文件名 = 任务 id）
-    apps/ref/text2motion/   文本生成动作网页生成（文件名 = 任务 id）
 
     infra/bin/q1py -m apps.ref            # 列出参考库
 
@@ -19,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 REF_ROOT = Path(__file__).resolve().parent
-SOURCES = ("skills", "track_web", "text2motion")
+SOURCES = ("skills", "track_web")
 
 
 def _info(npz: Path) -> dict:

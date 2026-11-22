@@ -50,7 +50,7 @@ flowchart LR
 | 评测 | 检查点 → 报告 | `infra/SuperMimic-Q1/scripts/eval_*.py` | GPU |
 | 导出 | 检查点 → 权重包 | `infra/SuperMimic-Q1/scripts/export_*.py` | GPU / CPU |
 | 部署 | 权重包 → 控制循环 | `runtime/` | CPU |
-| 应用 | 视频 / 一句话 → 参考动作 → `E_ref` 直接跟踪 | `apps/`、`infra/q1infra/{video,text2motion}/` | CPU；视频提取推荐 GPU，文本生成必须 GPU |
+| 应用 | 视频 → 参考动作 → `E_ref` 直接跟踪；描述 / 速度 → 流式参考 → `E_ref` 实时跟踪 | `apps/`、`infra/q1infra/{video,ardy}/` | CPU；视频提取推荐 GPU，实时生成服务必须 GPU |
 
 ## 3. 术语表
 

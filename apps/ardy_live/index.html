@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Q1 实时动作生成（ARDY）</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a; --text: #e6e8ee; --dim: #8b93a5;
+    --acc: #5b9cff; --ok: #3ecf8e; --warn: #f5a524; --bad: #f25f5c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; }
+  .badge { padding: 2px 10px; border-radius: 999px; background: var(--panel2); color: var(--dim); font-size: 12px; border: 1px solid var(--line); }
+  .badge b { color: var(--text); font-weight: 500; }
+  .badge.ok b { color: var(--ok); } .badge.warn b { color: var(--warn); } .badge.bad b { color: var(--bad); }
+  main { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px; padding: 20px 24px; align-items: start; }
+  main > * { min-width: 0; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card + .card { margin-top: 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 12px; color: var(--dim); font-weight: 500; letter-spacing: .02em; }
+  textarea { width: 100%; background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 6px 8px; font: inherit; resize: vertical; min-height: 70px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chips button { font-size: 12px; padding: 3px 8px; color: var(--dim); }
+  button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: var(--acc); }
+  button.primary { background: var(--acc); border-color: var(--acc); color: #fff; width: 100%; padding: 8px; margin-top: 10px; font-weight: 600; }
+  button.on { border-color: var(--ok); color: var(--ok); }
+  .hint { color: var(--dim); font-size: 12px; margin-top: 8px; }
+  .msg { margin-top: 8px; font-size: 13px; min-height: 1em; color: var(--bad); }
+  .keys { display: grid; grid-template-columns: repeat(3, 44px); gap: 6px; justify-content: center; margin: 10px 0 4px; }
+  .keys div { height: 40px; border: 1px solid var(--line); border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--dim); background: var(--panel2); user-select: none; }
+  .keys div.down { border-color: var(--acc); color: var(--text); background: #5b9cff33; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  .row label { color: var(--dim); font-size: 13px; min-width: 64px; }
+  input[type=range] { flex: 1; }
+  .view img { width: 100%; border-radius: 8px; background: #000; display: block; aspect-ratio: 1200 / 480; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 3px 0; } td:first-child { color: var(--dim); width: 45%; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Q1 实时动作生成</h1>
+  <div class="badges">
+    <span class="badge" id="b-state">状态 <b>…</b></span>
+    <span class="badge" id="b-server">ARDY <b>…</b></span>
+    <span class="badge" id="b-lat">往返 <b>…</b></span>
+    <span class="badge" id="b-buf">缓冲 <b>…</b></span>
+  </div>
+</header>
+<main>
+  <div>
+    <div class="card">
+      <h2>动作描述（英文，"A person …" 开头最好）</h2>
+      <textarea id="text" placeholder="A person walks forward and waves with the right hand."></textarea>
+      <button class="primary" id="send">发送（Enter）</button>
+      <div class="chips" id="presets"></div>
+      <div class="row"><button id="oneshot">一次性动作：开</button><label>时长 s</label><input type="range" id="oneshot-s" min="2" max="15" step="1" value="4"><span id="oneshot-s-v"></span></div>
+      <div class="hint" id="oneshot-left"></div>
+      <div class="msg" id="msg"></div>
+      <div class="hint">新描述从约 <span id="lead">…</span> s 后开始生效（提前量随网络延迟自动调整），从上一个动作过渡还要 1–2 s。
+        一次性动作开着时，每条描述做完设定时长后自动回到站立；关掉则一直按最后一条描述做下去。</div>
+    </div>
+    <div class="card">
+      <h2>速度控制（键盘，按住生效）</h2>
+      <div class="keys">
+        <div id="k-q">Q ⟲</div><div id="k-w">W ↑</div><div id="k-e">E ⟳</div>
+        <div id="k-a">A ←</div><div id="k-s">S ↓</div><div id="k-d">D →</div>
+      </div>
+      <div class="row"><label>前进 m/s</label><input type="range" id="vx" min="0.1" max="0.8" step="0.05" value="0.4"><span id="vx-v"></span></div>
+      <div class="row"><label>侧移 m/s</label><input type="range" id="vy" min="0.1" max="0.4" step="0.05" value="0.2"><span id="vy-v"></span></div>
+      <div class="row"><label>转向 rad/s</label><input type="range" id="wz" min="0.2" max="1.5" step="0.1" value="0.8"><span id="wz-v"></span></div>
+      <div class="row"><button id="hold">松开后原地站住：关</button></div>
+      <div class="hint">按键时下发地面路径点（含朝向）约束，描述决定步态风格；松开后撤掉约束只按描述生成（或打开上面的开关原地站住）。光标在输入框里时键盘不控制速度。</div>
+    </div>
+    <div class="card">
+      <h2>会话</h2>
+      <div class="row"><button id="restart">重开</button><button id="pause">暂停</button></div>
+      <div class="hint">摔倒后 2 s 自动重开；重开时机器人摆到新参考的首帧。</div>
+    </div>
+  </div>
+  <div>
+    <div class="card view"><img id="view" src="/stream.mjpg" alt="画面"></div>
+    <div class="grid2">
+      <div class="card"><h2>生成与传输</h2><table id="t-gen"></table></div>
+      <div class="card"><h2>跟踪</h2><table id="t-track"></table></div>
+    </div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})})
+  .then(async r => { if (!r.ok) throw new Error((await r.json()).error || r.status); });
+let presetsShown = false, paused = false, hold = false;
+
+function sendText(t) {
+  t = (t ?? $("text").value).trim();
+  if (!t) return;
+  $("msg").textContent = "";
+  post("/api/text", {text: t}).catch(e => $("msg").textContent = e.message);
+}
+$("send").onclick = () => sendText();
+$("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } });
+$("restart").onclick = () => post("/api/restart");
+$("pause").onclick = () => { paused = !paused; post("/api/pause", {paused}); $("pause").textContent = paused ? "继续" : "暂停"; };
+$("hold").onclick = () => { hold = !hold; $("hold").textContent = "松开后原地站住：" + (hold ? "开" : "关"); $("hold").classList.toggle("on", hold); updateVel(); };
+let oneshot = true, oneshotInit = false;
+const sendOneshot = () => post("/api/oneshot", {on: oneshot, seconds: +$("oneshot-s").value});
+$("oneshot").onclick = () => { oneshot = !oneshot; $("oneshot").textContent = "一次性动作：" + (oneshot ? "开" : "关"); $("oneshot").classList.toggle("on", oneshot); sendOneshot(); };
+$("oneshot-s").oninput = () => { $("oneshot-s-v").textContent = $("oneshot-s").value; };
+$("oneshot-s").onchange = sendOneshot;
+for (const id of ["vx", "vy", "wz"]) { const f = () => $(id + "-v").textContent = (+$(id).value).toFixed(2); $(id).oninput = () => { f(); updateVel(); }; f(); }
+
+const held = new Set();
+let lastVel = "init";
+function updateVel() {
+  const k = (c) => held.has(c) ? 1 : 0;
+  const fx = k("w") - k("s"), fy = k("a") - k("d"), fw = k("q") - k("e");
+  let vel = null;
+  if (fx || fy || fw) vel = [fx * +$("vx").value, fy * +$("vy").value, fw * +$("wz").value];
+  else if (hold) vel = [0, 0, 0];
+  const s = JSON.stringify(vel);
+  if (s === lastVel) return;
+  lastVel = s;
+  post("/api/vel", {vel});
+  for (const c of "wasdqe") $("k-" + c).classList.toggle("down", held.has(c));
+}
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "TEXTAREA" || e.repeat) return;
+  const c = e.key.toLowerCase();
+  if ("wasdqe".includes(c) && c.length === 1) { held.add(c); updateVel(); }
+});
+document.addEventListener("keyup", e => { const c = e.key.toLowerCase(); if (held.delete(c)) updateVel(); });
+window.addEventListener("blur", () => { held.clear(); updateVel(); });
+
+const fmt = (x, d = 0) => x == null ? "–" : (+x).toFixed(d);
+function badge(id, label, value, cls) { const b = $(id); b.className = "badge " + (cls || ""); b.innerHTML = `${label} <b>${value}</b>`; }
+function rows(id, kv) { $(id).innerHTML = kv.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(""); }
+const STATE = {starting: ["连接中", "warn"], running: ["运行", "ok"], fallen: ["摔倒", "bad"], error: ["出错", "bad"], paused: ["暂停", "warn"]};
+
+async function poll() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    const [label, cls] = STATE[s.state] || [s.state, ""];
+    badge("b-state", "状态", label, cls);
+    const sv = s.server || {};
+    badge("b-server", "ARDY", sv.model ? `${sv.gpu} · ${sv.fps} fps` : "…");
+    badge("b-lat", "往返", `${fmt(s.rtt_ms)} ms`, s.rtt_ms > 400 ? "warn" : "");
+    badge("b-buf", "缓冲", `${fmt(s.ahead_s, 2)} s`, s.ahead_s < 0.15 ? "bad" : "");
+    $("lead").textContent = sv.fps ? fmt(s.lead / sv.fps, 2) : "…";
+    $("msg").textContent = s.state === "error" ? s.error : $("msg").textContent;
+    rows("t-gen", [["当前描述", s.text], ["速度命令", s.vel ? s.vel.map(v => fmt(v, 2)).join(", ") : "无（只按描述）"],
+      ["生成 / 重定向", `${fmt(s.gen_ms)} / ${fmt(s.retarget_ms)} ms`], ["往返（含生成）", `${fmt(s.rtt_ms)} ms`],
+      ["提前量", `${s.lead} 帧`], ["请求次数 / 迟到", `${s.requests} / ${s.late}`],
+      ["窗口 / 步数", sv.horizon ? `${sv.horizon} 帧 / ${sv.steps} 步` : "–"]]);
+    const err = Object.entries(s.err_cm || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k.replace("_link", "")} ${v}`).join("，");
+    rows("t-track", [["仿真时间", `${fmt(s.t, 1)} s`], ["关节误差（平滑）", `${fmt(s.joint_err, 3)} rad`],
+      ["摔倒次数", s.falls], ["参考断供步数", s.starved], ["重定向误差最大的刚体（cm）", err || "–"]]);
+    if (!oneshotInit) {
+      oneshotInit = true;
+      oneshot = s.oneshot;
+      $("oneshot").textContent = "一次性动作：" + (oneshot ? "开" : "关");
+      $("oneshot").classList.toggle("on", oneshot);
+      $("oneshot-s").value = s.oneshot_s;
+      $("oneshot-s-v").textContent = s.oneshot_s;
+    }
+    $("oneshot-left").textContent = s.oneshot_left_s == null ? "" : `${fmt(s.oneshot_left_s, 1)} s 后回到站立`;
+    if (!presetsShown && s.presets) {
+      presetsShown = true;
+      for (const p of s.presets) { const b = document.createElement("button"); b.textContent = p.label; b.title = p.text; b.onclick = () => { $("text").value = p.text; sendText(p.text); }; $("presets").appendChild(b); }
+      if (!$("text").value) $("text").value = s.text;
+    }
+  } catch (e) { badge("b-state", "状态", "网页服务断开", "bad"); }
+  setTimeout(poll, 400);
+}
+poll();
+</script>
+</body>
+</html>

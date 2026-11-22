@@ -22,10 +22,6 @@ from general_motion_retargeting.motion_retarget import GeneralMotionRetargeting
 from general_motion_retargeting.utils.lafan1 import load_bvh_file
 from general_motion_retargeting.utils.lafan_vendor.extract import read_bvh
 
-from any4hdmi.core.format import write_manifest
-from any4hdmi.scripts.preprocess.gmr import convert_dataset
-
-
 def qpos_names_from_model(model: mj.MjModel) -> list[str]:
     """any4hdmi 的 qpos 命名（根 7 维 root_* + 各铰链关节名）。any4hdmi 自带的版本拿 numpy 整数和
     mjtJoint 枚举比较，MuJoCo 3.16 起两者不再相等，这里按整数比较。"""
@@ -47,6 +43,7 @@ Q1_MJCF = PROJECT_ROOT / "q1" / "q1_v3" / "xml" / "q1_v3_collision.xml"
 IK_CONFIGS = {
     "bvh_lafan1": Path(__file__).with_name("q1_ik_config.json"),
     "smplx": Path(__file__).with_name("q1_smplx_ik_config.json"),
+    "soma": Path(__file__).with_name("q1_soma_ik_config.json"),
 }
 ROBOT_NAME = "kabutack_q1"
 OUTPUT_FPS = 50
@@ -64,6 +61,21 @@ FLAT_ROT_W = 100.0  # 完全放平时脚的朝向权重（配置里是 10）
 LOCAL_GROUND_S = 0.5
 LIFT_PASSES = 4  # 骨盆下限：按 IK 结果的骨盆高度差补抬高量，重解的最多轮数
 LIFT_TOL = 0.005
+
+
+def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """wxyz 四元数乘积 a ⊗ b。"""
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return np.array([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+                     w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2])
+
+
+def _quat_rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """单位四元数（wxyz）旋转向量。"""
+    u = q[1:]
+    t = 2.0 * np.cross(u, v)
+    return v + q[0] * t + np.cross(u, t)
 
 
 def register_q1() -> None:
@@ -89,6 +101,19 @@ class Q1Retargeting(GeneralMotionRetargeting):
             (tasks, {e[0]: e[2] for e in table.values()})
             for tasks, table in ((self.human_body_to_task1, self.ik_match_table1), (self.human_body_to_task2, self.ik_match_table2))
         ]
+        self._rot_off_q: dict[int, dict[str, np.ndarray]] = {}
+
+    def offset_human_data(self, human_data, pos_offsets, rot_offsets):
+        """与 GMR 原版相同（先右乘旋转偏移，再按新朝向加刚体系位置偏移），用 numpy 四元数代替每帧上百次
+        scipy Rotation 构造（新版 scipy 的构造开销占了重定向约三分之一的时间）。"""
+        qo = self._rot_off_q.get(id(rot_offsets))
+        if qo is None:
+            qo = self._rot_off_q[id(rot_offsets)] = {k: r.as_quat(scalar_first=True) for k, r in rot_offsets.items()}
+        out = {}
+        for name, (pos, quat) in human_data.items():
+            q = _quat_mul(np.asarray(quat, dtype=np.float64) / np.linalg.norm(quat), qo[name])
+            out[name] = [pos + _quat_rotate(q, np.asarray(pos_offsets[name], dtype=np.float64)), q]
+        return out
 
     def update_targets(self, human_data, offset_to_ground=False):
         super().update_targets(human_data, offset_to_ground)
@@ -455,6 +480,10 @@ def _retarget(
     flat_feet：着地脚朝向放平（见 Q1Retargeting）。深蹲 / 仆步必需；LAFAN 走、跑上跟踪误差持平或略好，
     但优化后滑脚通过率下降约 10 个百分点，所以建库默认不开；min_pelvis_height：骨盆比较低那只脚的脚底至少高多少
     （m，Q1 站立约 0.42），不够的帧抬高目标后整段重解，最多 LIFT_PASSES 轮。"""
+    # any4hdmi 只有写数据集用到，依赖较重（GPU 机器上的流式重定向不装它）
+    from any4hdmi.core.format import write_manifest
+    from any4hdmi.scripts.preprocess.gmr import convert_dataset
+
     retarget_dir = _check_new_job(job_dir)
     register_q1()
     cfg = json.loads(IK_CONFIGS[src].read_text())

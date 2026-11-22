@@ -26,13 +26,13 @@ bin/q1py -m q1infra.retarget --help
 | SMPL-X（如 AMASS SMPL-X 版） | 学术界通用的参数化人体模型 | 用官方人体模型算出 22 个身体关节的位置和朝向，手指、下巴、眼睛不用；需要 SMPL-X 模型文件 |
 | SMPL+H（AMASS 原版） | 比 SMPL-X 少脸和手的细节 | 身体关节树与 SMPL-X 相同，旋转直接用；体型统一按 SMPL-X 标准体型算：首次运行时用 `SMPLX_NEUTRAL` 算出 22 个静止关节点，缓存为模型目录下的 `smplx_neutral_rest_joints.npz` |
 | 单目视频 | 普通手机或摄像机拍的视频 | GVHMR 重建出 SMPL-X 后按 SMPL-X 处理，见 [应用](apps.md#3-视频学动作) |
-| 一句话描述 | 文字 | HY-Motion 1.0 生成 SMPL-H 后按 SMPL+H 处理，见 [应用](apps.md#4-一句话生成动作) |
+| 文字描述 + 速度命令 | 文字、键盘 | ARDY 流式生成 SOMA 30 关节动作，服务端流式重定向（`q1infra/retarget/stream.py`，IK 配置 `q1_soma_ik_config.json`），见 [应用](apps.md#4-实时动作生成)；不进动作库 |
 
 数据集本身不随仓库分发，请按各自许可自行下载：
 
 - LAFAN1：[ubisoft-laforge-animation-dataset](https://github.com/ubisoft/ubisoft-laforge-animation-dataset)，解压到 `infra/data/lafan1/`；
 - AMASS：[amass.is.tue.mpg.de](https://amass.is.tue.mpg.de/)（需注册）；
-- SMPL-X 模型（SMPL-X / SMPL+H 输入、视频与文本应用需要；只用 LAFAN1 BVH 时不需要）：[smpl-x.is.tue.mpg.de](https://smpl-x.is.tue.mpg.de/)，放到 `infra/data/body_models/smplx/`。
+- SMPL-X 模型（SMPL-X / SMPL+H 输入、视频应用需要；只用 LAFAN1 BVH 或实时生成时不需要）：[smpl-x.is.tue.mpg.de](https://smpl-x.is.tue.mpg.de/)，放到 `infra/data/body_models/smplx/`。
 
 ## 2. 重定向：把人的动作换算到 Q1
 
@@ -52,7 +52,7 @@ bin/q1py -m q1infra.retarget --smplx <AMASS .npz> --job <任务名> --render
    - 根的位移整体乘"骨盆到踝"的长度比（约 0.45）；
    - 髋、肩这种"锚点"不按人体骨长缩放，而是用人体骨盆 / 胸腔的朝向去驱动 **Q1 自己的**骨盆→髋、骨盆→肩偏移。人和 Q1 在这两处的偏移方向差很多，等比缩放会把脚和手放错；
    - 其余骨头按"Q1 骨长 / 人体骨长"缩放（腿 0.38–0.45、上臂 0.44、前臂 0.50）。
-3. **逐帧逆运动学**：用 GMR 求一组关节角，让 Q1 的骨盆、躯干、大腿、膝、脚对准位置和朝向，上臂只对准朝向，肘和手只对准位置。配置在 `q1_ik_config.json`（BVH）和 `q1_smplx_ik_config.json`（SMPL-X）。
+3. **逐帧逆运动学**：用 GMR 求一组关节角，让 Q1 的骨盆、躯干、大腿、膝、脚对准位置和朝向，上臂只对准朝向，肘和手只对准位置。配置在 `q1_ik_config.json`（BVH）、`q1_smplx_ik_config.json`（SMPL-X）和 `q1_soma_ik_config.json`（ARDY 的 SOMA 骨架，由 `soma_config.py` 用同样的方法生成）。
 4. **贴地**：整段统一上下平移，让脚底最低点的 5% 分位数落在地面上（单帧的穿地 / 悬空留给可行性检查）。
 5. **重采样到 50 Hz**：位置和关节线性插值，根四元数 Slerp。
 6. 可选：`--flat-feet` 把着地脚放平（深蹲、仆步等 Q1 踝关节行程不够的动作），`--min-pelvis-height` 给骨盆设下限。

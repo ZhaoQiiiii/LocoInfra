@@ -113,10 +113,13 @@ def _swing(a: np.ndarray, b: np.ndarray) -> R:
     return R.from_rotvec(axis / s * np.arctan2(s, float(np.dot(a, b))))
 
 
-def make_config(mjcf: Path, model_dir: Path, arm_twist_deg: float = ARM_TWIST_DEG) -> dict:
+def make_config(mjcf: Path, model_dir: Path | None, arm_twist_deg: float = ARM_TWIST_DEG,
+                human: dict[str, np.ndarray] | None = None) -> dict:
+    """human：静止姿态（全局朝向 = 身体朝向）的关节位置，SMPL-X 关节名、Q1 世界朝向；缺省用 SMPL-X 中性模型。"""
     base = json.loads(LAFAN_CONFIG.read_text())
     robot_rot, robot_pos = q1_tpose(mjcf)
-    human = smplx_rest_joints(model_dir)
+    if human is None:
+        human = smplx_rest_joints(model_dir)
     matched = dict(robot_rot)
     for body, (h0, h1, r0, r1) in SEGMENT_ALIGN.items():
         d_human = human[h1] - human[h0]
